@@ -1,17 +1,20 @@
 /* Service worker: fa funzionare l'app anche senza internet.
-   - Le pagine del sito: prima prova internet (così gli aggiornamenti arrivano subito),
-     se non c'è connessione usa la copia salvata.
-   - I caratteri di Google: usa la copia salvata e intanto la aggiorna.
+   - Le pagine del sito: apre subito la copia salvata, senza aspettare internet,
+     e intanto scarica quella nuova. Quando è pronta, il sito la apre da solo appena nessuno lo sta usando.
+   - I caratteri delle scritte: sono dentro il sito, nella cartella fonts.
    - Google Calendar e l'accesso a Google: mai salvati, vanno sempre su internet.
-   Quando cambi qualcosa nel sito, aumenta il numero di VERSIONE qui sotto. */
-const VERSIONE = "v1";
+   Quando cambi qualcosa nel sito, aumenta il numero di VERSIONE qui sotto,
+   VER in index.html e n in versione.json: devono essere uguali. */
+const VERSIONE = "v24";
 const CACHE = "cosa-cucino-oggi-" + VERSIONE;
 const FILE = ["./", "./index.html", "./manifest.webmanifest",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png",
   "./icons/apple-touch-icon.png", "./icons/favicon-48.png"];
+/* A parte: se la cartella fonts mancasse, il sito funziona lo stesso anche senza internet */
+const CARATTERI = ["./fonts/atkinson-hyperlegible-400.woff2", "./fonts/atkinson-hyperlegible-700.woff2", "./fonts/caveat-700.woff2", "./fonts/kalam-700.woff2", "./fonts/merienda-800.woff2"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILE)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILE.map((f) => new Request(f, { cache: "reload" }))).then(() => Promise.all(CARATTERI.map((f) => c.add(f).catch(() => {}))))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -30,23 +33,15 @@ self.addEventListener("fetch", (e) => {
   // Google Calendar e accesso: sempre dal vivo
   if (url.hostname === "www.googleapis.com" || url.hostname === "accounts.google.com") return;
 
-  // Caratteri scritti a mano: copia salvata subito, aggiornata in sottofondo
-  if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com") {
-    e.respondWith(caches.open(CACHE).then(async (c) => {
-      const salvata = await c.match(req);
-      const nuova = fetch(req).then((r) => { if (r.ok || r.type === "opaque") c.put(req, r.clone()); return r; }).catch(() => salvata);
-      return salvata || nuova;
-    }));
-    return;
-  }
-
-  // File del sito: prima internet, poi la copia salvata
+  // File del sito: subito la copia salvata, e intanto la si aggiorna per la prossima volta
   if (url.origin === self.location.origin) {
-    e.respondWith(
-      fetch(req)
-        .then((r) => { if (r.ok) { const copia = r.clone(); caches.open(CACHE).then((c) => c.put(req, copia)); } return r; })
-        .catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match("./index.html")))
-    );
+    const chiave = req.mode === "navigate" ? "./index.html" : url.origin + url.pathname;
+    const rete = fetch(req.mode === "navigate" ? url.href : req, { cache: "no-cache" }).then(async (r) => {
+      if (r.ok && !r.redirected) { const copia = r.clone(); const c = await caches.open(CACHE); await c.put(chiave, copia); }
+      return r;
+    });
+    e.waitUntil(rete.catch(() => {}));
+    e.respondWith(caches.open(CACHE).then((c) => c.match(chiave)).then((salvata) => salvata || rete).catch(() => Response.error()));
   }
 });
 
